@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Leads Map — HVAC (live)</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css"/>
+<link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css"/>
+<style>
+  * { box-sizing:border-box; }
+  html, body { margin:0; padding:0; height:100%; font-family:"Roboto",-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif; }
+  #app { display:flex; flex-direction:column; height:100vh; }
+  #topbar { background:#fff; color:#202124; padding:10px 16px; display:flex; flex-wrap:wrap; align-items:center; gap:10px 12px;
+    box-shadow:0 1px 4px rgba(0,0,0,.15); z-index:1000; border-bottom:1px solid #e0e0e0; }
+  #topbar h1 { font-size:16px; margin:0; font-weight:500; white-space:nowrap; color:#1a73e8; }
+  .ctrl { display:flex; align-items:center; gap:6px; font-size:13px; }
+  .ctrl label { color:#5f6368; white-space:nowrap; font-weight:500; }
+  .ctrl input[type=date], .ctrl select { padding:6px 8px; border:1px solid #dadce0; border-radius:6px; background:#fff; color:#202124; font-size:13px; font-family:inherit; max-width:220px; }
+  .ctrl input[type=date]:focus, .ctrl select:focus { outline:none; border-color:#1a73e8; }
+  #viewSel { font-weight:600; color:#1a73e8; border-color:#1a73e8; }
+  #deptChecks { display:flex; flex-wrap:wrap; gap:6px; }
+  .chk { display:inline-flex; align-items:center; gap:5px; padding:5px 10px; border:1px solid #dadce0; border-radius:16px; background:#fff; cursor:pointer; font-size:13px; color:#3c4043; user-select:none; }
+  .chk:has(input:checked) { background:#e8f0fe; border-color:#1a73e8; color:#1967d2; font-weight:500; }
+  .chk input { margin:0; accent-color:#1a73e8; }
+  .chk .cnt { color:#5f6368; font-size:11.5px; font-weight:400; }
+  #stats { font-size:13px; color:#5f6368; white-space:nowrap; }
+  #stats b { color:#202124; }
+  .btn { padding:6px 14px; border:none; border-radius:6px; cursor:pointer; font-size:13px; font-weight:500; background:#1a73e8; color:#fff; font-family:inherit; }
+  .btn.secondary { background:#f1f3f4; color:#3c4043; border:1px solid #dadce0; }
+  .btn:hover { box-shadow:0 1px 3px rgba(0,0,0,.2); }
+  #map { flex:1; background:#e5e3df; }
+  .popup-lead { font-size:13px; line-height:1.5; min-width:200px; }
+  .popup-lead .ref { font-weight:700; font-size:14px; color:#202124; }
+  .popup-lead .row { margin-top:2px; }
+  .popup-lead .k { color:#5f6368; display:inline-block; width:86px; vertical-align:top; }
+  .popup-multi { max-height:300px; overflow-y:auto; }
+  .popup-multi .lead-item { padding:7px 0; border-bottom:1px solid #e8eaed; }
+  .popup-multi .lead-item:last-child { border-bottom:none; }
+  .st-lost { color:#c5221f; font-weight:600; } .st-canceled { color:#b06000; font-weight:600; } .st-booked { color:#188038; font-weight:600; }
+  .legend { background:#fff; padding:8px 10px; border-radius:8px; font-size:12px; box-shadow:0 1px 4px rgba(0,0,0,.25); line-height:1.6; color:#3c4043; }
+  .legend .dot { display:inline-block; width:14px; height:14px; border-radius:50%; margin-right:5px; vertical-align:middle; background:#1a73e8; border:1px solid #1257b8; }
+  .count-icon { background:transparent; border:none; }
+  .count-icon div { display:flex; align-items:center; justify-content:center; background:#1a73e8; color:#fff; border:2px solid #fff;
+    border-radius:50%; font-weight:700; box-shadow:0 1px 3px rgba(0,0,0,.4); font-size:13px; line-height:1; padding:0 3px; box-sizing:border-box; }
+  .lead-cluster { background:transparent; }
+  .lead-cluster div { width:100%; height:100%; display:flex; align-items:center; justify-content:center; border-radius:50%; color:#fff; font-weight:700; border:2px solid #fff; box-shadow:0 1px 4px rgba(0,0,0,.4); }
+  .lead-cluster span { font-size:13px; }
+  .lead-cluster.lc-s  div { background:#5b9bf5; }
+  .lead-cluster.lc-sm div { background:#4285f4; }
+  .lead-cluster.lc-m  div { background:#1a73e8; }
+  .lead-cluster.lc-l  div { background:#1257b8; }
+  .lead-cluster.lc-xl div { background:#0b3d85; font-size:14px; }
+  #overlay { position:fixed; inset:0; background:rgba(255,255,255,.95); color:#3c4043; display:flex; flex-direction:column; align-items:center; justify-content:center; font-size:15px; z-index:2000; gap:12px; text-align:center; padding:20px; }
+  .spinner { width:36px; height:36px; border:4px solid #e0e0e0; border-top-color:#1a73e8; border-radius:50%; animation:spin 1s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  #toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); background:#323232; color:#fff; padding:11px 18px; border-radius:8px;
+    font-size:13.5px; box-shadow:0 3px 12px rgba(0,0,0,.3); z-index:3000; display:none; align-items:center; gap:12px; max-width:90vw; }
+  #toast button { background:#8ab4f8; color:#202124; border:none; border-radius:5px; padding:4px 10px; font-size:12.5px; font-weight:600; cursor:pointer; font-family:inherit; }
+  .setupBox { max-width:560px; background:#fff; border:1px solid #dadce0; border-radius:10px; padding:22px; box-shadow:0 2px 12px rgba(0,0,0,.12); text-align:left; }
+  .setupBox h2 { margin:0 0 10px; font-size:17px; color:#202124; }
+  .setupBox p { margin:8px 0; font-size:13.5px; color:#3c4043; line-height:1.55; }
+  .setupBox ol { font-size:13.5px; color:#3c4043; line-height:1.7; padding-left:20px; }
+  .setupBox input { width:100%; padding:9px; border:1px solid #dadce0; border-radius:6px; font-size:13px; margin-top:8px; font-family:inherit; }
+  .setupBox code { background:#f1f3f4; padding:1px 5px; border-radius:4px; font-size:12px; }
+  @media (prefers-reduced-motion:reduce){ .spinner{ animation:none; } }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="topbar">
+    <h1 id="title">❄️ Leads Map — HVAC (live)</h1>
+    <select id="viewSel" hidden></select>
+    <div class="ctrl">
+      <label for="dateField">Date by:</label>
+      <select id="dateField">
+        <option value="job_created">job_created</option>
+        <option value="appointment_date">appointment_date</option>
+      </select>
+    </div>
+    <div class="ctrl"><label for="dateFrom">From:</label><input type="date" id="dateFrom"></div>
+    <div class="ctrl"><label for="dateTo">To:</label><input type="date" id="dateTo"></div>
+    <div class="ctrl"><label>Department:</label><div id="deptChecks"></div></div>
+    <div class="ctrl">
+      <label for="statusFilter">Status:</label>
+      <select id="statusFilter">
+        <option value="all">All</option>
+        <option value="Booked">Booked (excl. Lost)</option>
+        <option value="BookedNoCancel">Booked (excl. Lost &amp; Canceled)</option>
+        <option value="Lost">Lost</option>
+        <option value="Canceled">Canceled</option>
+      </select>
+    </div>
+    <div class="ctrl">
+      <label for="mktFilter">Marketing:</label>
+      <select id="mktFilter">
+        <option value="all">All</option>
+        <option value="4A">4A</option>
+        <option value="4B">4B</option>
+        <option value="4C">4C</option>
+      </select>
+    </div>
+    <div class="ctrl"><label for="reasonFilter">Lose reason:</label><select id="reasonFilter"><option value="all">All</option></select></div>
+    <div class="ctrl"><label for="assetFilter">Asset:</label><select id="assetFilter"><option value="all">All</option></select></div>
+    <div class="ctrl"><label for="regionFilter">Region:</label><select id="regionFilter"><option value="all">All</option></select></div>
+    <div class="ctrl"><label for="techFilter">Tech:</label><select id="techFilter"><option value="all">All</option></select></div>
+    <div class="ctrl"><label for="dsrFilter">DSR:</label><select id="dsrFilter"><option value="all">All</option></select></div>
+    <button class="btn secondary" id="resetBtn">Reset</button>
+    <button class="btn" id="reloadBtn">🔄 Refresh</button>
+    <div id="stats"></div>
+  </div>
+  <div id="map"></div>
+</div>
+<div id="toast"></div>
+
+<div id="overlay"><div class="spinner"></div><div id="loadMsg">Loading data from the 4ABC sheets…</div></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
+<script>
+// ZIP -> [lat,lng] table (~37k US ZIPs). Uses zipdb.json from this repo if present, else a pinned public copy.
+let ZIPDB=null;
+const ZIP_SOURCES=['zipdb.json','https://cdn.jsdelivr.net/gh/tsotneph/hvac-map@1e646f49b768f9f0248255a99dfbac199dc71f24/hvac_map.html'];
+async function loadZipDB(){
+  if(ZIPDB) return ZIPDB;
+  for(const u of ZIP_SOURCES){
+    try{
+      const r=await fetch(u); if(!r.ok) continue;
+      const t=await r.text(); const a=t.indexOf('{'), s=t.indexOf('const ZIPDB');
+      const body = s>=0 ? t.slice(t.indexOf('{',s), t.indexOf('};',s)+1) : t.slice(a, t.lastIndexOf('}')+1);
+      const db=JSON.parse(body); if(Object.keys(db).length>30000){ ZIPDB=db; return db; }
+    }catch(e){}
+  }
+  throw new Error('Could not load the ZIP-code table');
+}
+</script>
+<script>
+// ===================== CONFIG =====================
+// Data: the "ALL" tab of each 4ABC 2026 sheet, read live on every load / Refresh.
+// The sheets must stay "Anyone with the link can view". Add next year's file here as a new line.
+const SOURCES = [
+  { name:'Jan–Jun', id:'1j3xpykGnwHNddpGW9lTkQJ76Y-JWNCtxXWm8HPnsEF8', gid:'0' },   // 4ABC 2026 Data (Jan-Jun)
+  { name:'Jul–Dec', id:'1Fouq2UNRqEzskRlEPz1y_Q8Q1H1iyKlrIZuTDBMTvME', gid:'0' }    // 4ABC 2026 Data
+];
+
+// Map views: each limits the map to a set of departments ("All" in the Department filter = all of these).
+// depts: null = every department in the sheets.
+const VIEWS = {
+  hvac: { label:'HVAC', icon:'❄️', depts:['HVAC','HVAC Sales','HVAC Repair Sales'] }   // this map shows HVAC only
+};
+const DEFAULT_VIEW = 'hvac';
+const SOLD_MIN = 25;            // sold = job_status "Closed" and sale_amount above $25
+const LS_VIEW = 'hvac_leads_map_view';
+// ==================================================
+
+const map = L.map('map').setView([39.5,-98.35], 4);
+const ESRI='https://server.arcgisonline.com/ArcGIS/rest/services/';
+const roads = L.tileLayer(ESRI+'World_Street_Map/MapServer/tile/{z}/{y}/{x}', { maxZoom:19, attribution:'Tiles © Esri — Esri, HERE, Garmin, OpenStreetMap contributors' });
+const satellite = L.layerGroup([
+  L.tileLayer(ESRI+'World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom:19, attribution:'Imagery © Esri' }),
+  L.tileLayer(ESRI+'Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', { maxZoom:19 })
+]);
+const terrain = L.tileLayer(ESRI+'World_Topo_Map/MapServer/tile/{z}/{y}/{x}', { maxZoom:19, attribution:'Tiles © Esri' });
+roads.addTo(map);
+L.control.layers({ 'Map':roads, 'Satellite':satellite, 'Terrain':terrain }, null, { position:'topright', collapsed:true }).addTo(map);
+
+const cluster = L.markerClusterGroup({
+  chunkedLoading:true, maxClusterRadius:45, spiderfyOnMaxZoom:true, disableClusteringAtZoom:14,
+  iconCreateFunction: function(cl){
+    let total=0;
+    cl.getAllChildMarkers().forEach(m=>{ total += (m.leadCount||1); });   // sum leads, not markers
+    let size=28, cls='lc-s';
+    if(total>=1000){ size=48; cls='lc-xl'; }
+    else if(total>=200){ size=42; cls='lc-l'; }
+    else if(total>=50){ size=36; cls='lc-m'; }
+    else if(total>=10){ size=32; cls='lc-sm'; }
+    return L.divIcon({ html:'<div><span>'+total+'</span></div>', className:'lead-cluster '+cls, iconSize:[size,size] });
+  }
+});
+map.addLayer(cluster);
+
+const legend = L.control({position:'bottomright'});
+legend.onAdd = function(){ const d=L.DomUtil.create('div','legend'); d.innerHTML='<b>Lead density</b><br><span class="dot"></span>Point = ZIP code<br><span style="font-size:11px;color:#5f6368">Every number = lead count.<br>On a point: leads in that ZIP.<br>In a cluster: total leads in the area.</span>'; return d; };
+legend.addTo(map);
+
+let RAW_ROWS = [];   // every department, parsed (no customer personal data is kept)
+let ALL_ROWS = [];   // rows in the current view
+let NO_ZIP = 0;      // rows dropped because the ZIP is missing / unknown
+const $ = id => document.getElementById(id);
+const FILTERS = ['statusFilter','mktFilter','reasonFilter','assetFilter','regionFilter','techFilter','dsrFilter'];
+
+function esc(s){ return (s==null?'':String(s)).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function money(n){ return '$'+Math.round(n).toLocaleString('en'); }
+
+function parseCSV(text){
+  const rows=[]; let row=[], cur='', q=false;
+  for(let i=0;i<text.length;i++){
+    const ch=text[i];
+    if(q){ if(ch=='"'){ if(text[i+1]=='"'){cur+='"';i++;} else q=false; } else cur+=ch; }
+    else if(ch=='"') q=true;
+    else if(ch==','){ row.push(cur); cur=''; }
+    else if(ch=='\n'){ row.push(cur); rows.push(row); row=[]; cur=''; }
+    else if(ch!='\r') cur+=ch;
+  }
+  if(cur.length||row.length){ row.push(cur); rows.push(row); }
+  return rows;
+}
+
+function normZip(z){
+  let s=String(z==null?'':z).trim().split('-')[0].replace(/[^0-9]/g,'');
+  if(!s.length) return null;
+  s=s.slice(0,5);
+  while(s.length<5) s='0'+s;
+  return s;
+}
+
+function toISO(v){
+  const s=String(v==null?'':v).trim();
+  if(!s) return null;
+  let m=s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if(m) return m[1]+'-'+m[2]+'-'+m[3];
+  m=s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if(m) return m[3]+'-'+('0'+m[1]).slice(-2)+'-'+('0'+m[2]).slice(-2);
+  return null;
+}
+
+function chanOf(v){
+  const s=String(v==null?'':v).trim().toUpperCase();
+  if(s.startsWith('4A')) return '4A';
+  if(s.startsWith('4B')) return '4B';   // 4B, 4B1, 4B2 … roll up to 4B
+  if(s.startsWith('4C')) return '4C';
+  return '';
+}
+
+// Keeps only the columns the map needs; names, phones, emails and addresses are never stored.
+function processRows(rawRows){
+  if(!rawRows.length) return { rows:[], noZip:0 };
+  const header=rawRows[0].map(h=>String(h).trim().toLowerCase());
+  const idx=n=>header.indexOf(n);
+  let iJC=idx('job_created'); if(iJC<0) iJC=0;
+  const c={ ad:idx('appointment_date'), ref:idx('job_reference'), loc:idx('location_name'), status:idx('lead_status'),
+    jstat:idx('job_status'), reason:idx('lose_reason'), dept:idx('department'), zip:idx('customer_zip'),
+    jtype:idx('job_type'), jsub:idx('job_sub_type'), region:idx('job_region'), sale:idx('sale_amount'),
+    city:idx('customer_city'), state:idx('customer_state'), tech:idx('assigned_tech'), dsr:idx('dispatcher'), mkt:idx('4abc') };
+  if(c.zip<0 || c.dept<0) throw new Error('Columns customer_zip / department not found — check the ALL tab headers.');
+  const g=(row,i)=> i>=0 && row[i]!=null ? String(row[i]).trim().replace(/\s+/g,' ') : '';
+  const out=[]; let noZip=0;
+  for(let r=1;r<rawRows.length;r++){
+    const row=rawRows[r];
+    if(!row || row.length<2) continue;
+    const zip=normZip(g(row,c.zip));
+    const coord=zip && ZIPDB[zip];
+    if(!coord){ noZip++; continue; }
+    const sale=parseFloat(g(row,c.sale).replace(/[$,]/g,''))||0;
+    const jstat=g(row,c.jstat);
+    out.push({ jc:toISO(g(row,iJC)), ad:toISO(g(row,c.ad)), ref:g(row,c.ref), loc:g(row,c.loc), status:g(row,c.status),
+      jstat:jstat, reason:g(row,c.reason), dept:g(row,c.dept), mkt:chanOf(g(row,c.mkt)), jtype:g(row,c.jtype), jsub:g(row,c.jsub),
+      region:g(row,c.region), tech:g(row,c.tech), dsr:g(row,c.dsr), city:g(row,c.city), state:g(row,c.state),
+      sale:sale, sold:(jstat.toLowerCase()==='closed' && sale>SOLD_MIN),
+      zip:zip, lat:coord[0], lng:coord[1] });
+  }
+  return { rows:out, noZip:noZip };
+}
+
+function applianceStr(d){ return (d.jtype && d.jsub) ? d.jtype+'/'+d.jsub : (d.jtype || d.jsub || '—'); }
+function statusCls(s){ s=(s||'').toLowerCase(); return s==='lost'?'st-lost':(s==='canceled'||s==='cancelled')?'st-canceled':s==='booked'?'st-booked':''; }
+
+function leadHtml(d){
+  const r=(k,v)=>'<div class="row"><span class="k">'+k+'</span> '+v+'</div>';
+  return '<div class="lead-item"><span class="ref">'+esc(d.ref)+'</span>'+
+    r('Department:', esc(d.dept||'—'))+
+    r('Appliance:', esc(applianceStr(d)))+
+    r('Created:', esc(d.jc||'—'))+
+    r('Appointment:', esc(d.ad||'—'))+
+    r('Status:', '<span class="'+statusCls(d.status)+'">'+esc(d.status||'—')+'</span>'+(d.jstat?' · '+esc(d.jstat):''))+
+    (d.sale>0 ? r('Sale:', '<b>'+esc(money(d.sale))+'</b>') : '')+
+    r('Marketing:', esc(d.mkt||'—'))+
+    (d.reason ? r('Lose reason:', esc(d.reason)) : '')+
+    r('Tech:', esc(d.tech||'—'))+
+    r('DSR:', esc(d.dsr||'—'))+
+    r('Asset:', esc(d.loc||'—'))+
+    r('Region:', esc(d.region||'—'))+
+    r('Area:', esc([d.city,d.state].filter(Boolean).join(', ')+' '+d.zip))+
+  '</div>';
+}
+
+function buildMarkers(rows){
+  const groups=new Map();
+  for(const d of rows){
+    const key=d.lat+','+d.lng;
+    if(!groups.has(key)) groups.set(key,[]);
+    groups.get(key).push(d);
+  }
+  const markers=[];
+  groups.forEach((arr,key)=>{
+    const [lat,lng]=key.split(',').map(Number);
+    const n=arr.length;
+    const size=Math.min(14+Math.round(Math.sqrt(n)*4), 40);
+    const icon=L.divIcon({ className:'count-icon', html:'<div style="width:'+size+'px;height:'+size+'px;">'+n+'</div>', iconSize:[size,size], iconAnchor:[size/2,size/2] });
+    const m=L.marker([lat,lng],{icon:icon});
+    m.leadCount=n;
+    m.bindPopup(()=>{   // built only when opened
+      if(n===1) return '<div class="popup-lead">'+leadHtml(arr[0])+'</div>';
+      const booked=arr.filter(d=>(d.status||'').toLowerCase()==='booked').length;
+      const sold=arr.filter(d=>d.sold), rev=sold.reduce((s,d)=>s+d.sale,0);
+      const sorted=arr.slice().sort((a,b)=>(b.jc||'').localeCompare(a.jc||''));   // newest first
+      const items=sorted.slice(0,50).map(leadHtml).join('');
+      const more=n>50?'<div style="padding:6px 0;color:#5f6368;font-size:12px">…and '+(n-50)+' more</div>':'';
+      return '<div class="popup-lead popup-multi"><div style="font-weight:700;margin-bottom:4px">'+n+' leads here · ZIP '+esc(arr[0].zip)+'</div>'+
+        '<div style="color:#5f6368;font-size:12px;margin-bottom:4px">'+booked+' booked · '+sold.length+' sold · '+esc(money(rev))+'</div>'+items+more+'</div>';
+    },{maxWidth:340});
+    markers.push(m);
+  });
+  return markers;
+}
+
+function statusMatch(sel, status){
+  const s=String(status||'').trim().toLowerCase();
+  if(sel==='all') return true;
+  if(sel==='Lost') return s==='lost';
+  if(sel==='Canceled') return s==='canceled' || s==='cancelled';
+  if(sel==='Booked') return s!=='lost';
+  if(sel==='BookedNoCancel') return s!=='lost' && s!=='canceled' && s!=='cancelled';
+  return true;
+}
+
+function applyFilters(){
+  const field=$('dateField').value, from=$('dateFrom').value, to=$('dateTo').value;
+  const f={}; FILTERS.forEach(id=>f[id]=$(id).value);
+  const deptOn=new Set(Array.from(document.querySelectorAll('#deptChecks input:checked')).map(c=>c.value));
+  const rows=ALL_ROWS.filter(d=>{
+    if(!deptOn.has(d.dept)) return false;
+    if(!statusMatch(f.statusFilter, d.status)) return false;
+    if(f.mktFilter!=='all' && d.mkt!==f.mktFilter) return false;
+    if(f.reasonFilter!=='all' && d.reason!==f.reasonFilter) return false;
+    if(f.assetFilter!=='all' && d.loc!==f.assetFilter) return false;
+    if(f.regionFilter!=='all' && d.region!==f.regionFilter) return false;
+    if(f.techFilter!=='all' && d.tech!==f.techFilter) return false;
+    if(f.dsrFilter!=='all' && d.dsr!==f.dsrFilter) return false;
+    const dv=(field==='job_created')?d.jc:d.ad;
+    if(from && (!dv || dv<from)) return false;
+    if(to && (!dv || dv>to)) return false;
+    return true;
+  });
+  cluster.clearLayers();
+  cluster.addLayers(buildMarkers(rows));
+  const booked=rows.filter(d=>(d.status||'').toLowerCase()==='booked').length;
+  const sold=rows.filter(d=>d.sold), rev=sold.reduce((s,d)=>s+d.sale,0);
+  const pct=rows.length?Math.round(booked/rows.length*100):0;
+  $('stats').innerHTML='Showing: <b>'+rows.length.toLocaleString('en')+'</b> leads of '+ALL_ROWS.length.toLocaleString('en')+
+    ' · Booked <b>'+booked.toLocaleString('en')+'</b> ('+pct+'%)'+
+    ' · Sold <b>'+sold.length.toLocaleString('en')+'</b> · <b>'+money(rev)+'</b>'+
+    ' · <b>'+cluster.getLayers().length.toLocaleString('en')+'</b> ZIP points';
+}
+
+function initDateBounds(){
+  // ignore typo dates far in the future (e.g. an appointment keyed as 2028)
+  const n=new Date(); n.setDate(n.getDate()+90);
+  const cap=n.getFullYear()+'-'+('0'+(n.getMonth()+1)).slice(-2)+'-'+('0'+n.getDate()).slice(-2);
+  const o=new Date(); o.setFullYear(o.getFullYear()-2);   // …and typo dates far in the past (e.g. 2001)
+  const floor=o.getFullYear()+'-'+('0'+(o.getMonth()+1)).slice(-2)+'-'+('0'+o.getDate()).slice(-2);
+  let mn=null,mx=null;
+  for(const d of ALL_ROWS) for(const v of [d.jc,d.ad]) if(v && v<=cap && v>=floor){ if(!mn||v<mn)mn=v; if(!mx||v>mx)mx=v; }
+  ['dateFrom','dateTo'].forEach(id=>{ const el=$(id); el.min=mn||''; el.max=mx||''; });
+  $('dateFrom').value=mn||''; $('dateTo').value=mx||'';
+}
+
+function fillSelect(id, values){
+  const sel=$(id), prev=sel.value;
+  sel.innerHTML='<option value="all">All</option>'+values.map(v=>'<option value="'+esc(v)+'">'+esc(v)+'</option>').join('');
+  sel.value = values.indexOf(prev)!==-1 ? prev : 'all';
+}
+function uniqSorted(key){ const s=new Set(); ALL_ROWS.forEach(d=>{ if(d[key]) s.add(d[key]); }); return Array.from(s).sort((a,b)=>a.localeCompare(b)); }
+
+// Department on/off checkboxes: tick any combination (e.g. untick HVAC Sales to exclude it)
+function buildDeptChecks(){
+  const box=$('deptChecks'), prev={};
+  box.querySelectorAll('input').forEach(c=>prev[c.value]=c.checked);
+  const counts={}; ALL_ROWS.forEach(d=>{ counts[d.dept]=(counts[d.dept]||0)+1; });
+  const order=(VIEWS[DEFAULT_VIEW].depts||[]).filter(x=>counts[x]).concat(Object.keys(counts).filter(x=>(VIEWS[DEFAULT_VIEW].depts||[]).indexOf(x)<0).sort());
+  box.innerHTML=order.map(x=>'<label class="chk"><input type="checkbox" value="'+esc(x)+'"'+(prev[x]===false?'':' checked')+'> '+esc(x)+
+    ' <span class="cnt">'+counts[x].toLocaleString('en')+'</span></label>').join('');
+  box.querySelectorAll('input').forEach(c=>c.addEventListener('change', applyFilters));
+}
+function setDeptAll(on){ document.querySelectorAll('#deptChecks input').forEach(c=>c.checked=on); }
+
+function setView(key, keepDates){
+  if(!VIEWS[key]) key=DEFAULT_VIEW;
+  const v=VIEWS[key];
+  $('viewSel').value=key;
+  $('title').textContent=v.icon+' Leads Map — '+v.label+' (live)';
+  document.title='Leads Map — '+v.label+' (live)';
+  try{ localStorage.setItem(LS_VIEW,key); }catch(e){}
+  ALL_ROWS = v.depts ? RAW_ROWS.filter(d=>v.depts.indexOf(d.dept)!==-1) : RAW_ROWS.slice();
+  buildDeptChecks();
+  fillSelect('reasonFilter', uniqSorted('reason'));
+  fillSelect('assetFilter', uniqSorted('loc'));
+  fillSelect('regionFilter', uniqSorted('region'));
+  fillSelect('techFilter', uniqSorted('tech'));
+  fillSelect('dsrFilter', uniqSorted('dsr'));
+  if(!keepDates) initDateBounds();
+  applyFilters();
+}
+
+let _toastTimer=null;
+function showToast(msg, withRetry){
+  const t=$('toast');
+  t.innerHTML=esc(msg)+(withRetry?' <button id="toastRetry">Retry</button>':'');
+  t.style.display='flex';
+  if(withRetry) $('toastRetry').onclick=()=>{ hideToast(); loadData({isRefresh:true}); };
+  clearTimeout(_toastTimer);
+  if(!withRetry) _toastTimer=setTimeout(hideToast, 3500);
+}
+function hideToast(){ $('toast').style.display='none'; }
+
+// fetch one sheet as CSV, reporting bytes received
+async function fetchSheet(src, onBytes){
+  const url='https://docs.google.com/spreadsheets/d/'+src.id+'/export?format=csv&gid='+src.gid;
+  let lastErr=null;
+  for(let i=0;i<3;i++){
+    try{
+      const resp=await fetch(url, { cache:'no-store' });
+      if(!resp.ok) throw new Error(src.name+': HTTP '+resp.status);
+      if(!resp.body || !window.TextDecoder) return await resp.text();
+      const reader=resp.body.getReader(), dec=new TextDecoder('utf-8'); let text='', got=0;
+      for(;;){ const {done,value}=await reader.read(); if(done) break; got+=value.length; onBytes(got); text+=dec.decode(value,{stream:true}); }
+      text+=dec.decode();
+      if(/^\s*<!doctype html|^\s*<html/i.test(text)) throw new Error(src.name+': sheet is not shared as "Anyone with the link can view"');
+      return text;
+    }catch(e){ lastErr=e; }
+    if(i<2) await new Promise(r=>setTimeout(r,1500));
+  }
+  throw lastErr || new Error(src.name+': fetch failed');
+}
+
+async function loadData(opts){
+  opts=opts||{};
+  const isRefresh=!!opts.isRefresh, hasData=RAW_ROWS.length>0, ov=$('overlay');
+  const got=SOURCES.map(()=>0);
+  const progress=()=>{ const msg='Loading 4ABC data… '+SOURCES.map((s,i)=>s.name+' '+(got[i]/1048576).toFixed(1)+' MB').join(' · ');
+    if(isRefresh && hasData) showToast('Refreshing… '+(got.reduce((a,b)=>a+b,0)/1048576).toFixed(1)+' MB', false);
+    else if($('loadMsg')) $('loadMsg').textContent=msg; };
+  if(!(isRefresh && hasData)){ ov.innerHTML='<div class="spinner"></div><div id="loadMsg">Loading data from the 4ABC sheets…</div>'; ov.style.display='flex'; }
+  progress();
+  try{
+    const [texts]=await Promise.all([Promise.all(SOURCES.map((s,i)=>fetchSheet(s, b=>{ got[i]=b; progress(); }))), loadZipDB()]);
+    if($('loadMsg')) $('loadMsg').textContent='Processing rows…';
+    await new Promise(r=>setTimeout(r,30));
+    const byRef=new Map(); let noZip=0, loose=[];
+    texts.forEach(t=>{
+      const res=processRows(parseCSV(t)); noZip+=res.noZip;
+      res.rows.forEach(d=>{ if(d.ref) byRef.set(d.ref,d); else loose.push(d); });   // later file wins on duplicates
+    });
+    const parsed=Array.from(byRef.values()).concat(loose);
+    if(!parsed.length) throw new Error('No rows could be read from the sheets.');
+    RAW_ROWS=parsed; NO_ZIP=noZip;
+    setView($('viewSel').value, isRefresh && hasData);
+    ov.style.display='none';
+    if(isRefresh) showToast('Data updated ✓', false);
+  }catch(err){
+    if(hasData) showToast('Update failed ('+err.message+'). Showing previous data.', true);
+    else {
+      const local = location.protocol==='file:';
+      const why = local
+        ? '<p><b>This file was opened directly from your computer.</b> Google only lets the 4ABC sheets be read by a page served from a web address, so open the hosted link (e.g. GitHub Pages) instead of the downloaded file.</p>'
+        : '<p>The map reads the <code>ALL</code> tab of both 4ABC 2026 sheets. They must stay shared as <b>Anyone with the link can view</b>. Sheet IDs are set in <code>SOURCES</code> at the top of the script.</p>';
+      ov.innerHTML='<div class="setupBox"><h2>Failed to load</h2><p style="color:#c5221f">'+esc(err.message)+'</p>'+why+
+        '<p style="text-align:center;margin-top:12px"><button class="btn" id="retryBtn2">Retry</button></p></div>';
+      ov.style.display='flex';
+      $('retryBtn2').onclick=()=>loadData();
+    }
+  }
+}
+
+// ---- wire up ----
+$('viewSel').innerHTML=Object.keys(VIEWS).map(k=>'<option value="'+k+'">'+esc(VIEWS[k].label)+'</option>').join('');
+let savedView=DEFAULT_VIEW; try{ savedView=localStorage.getItem(LS_VIEW)||DEFAULT_VIEW; }catch(e){}
+$('viewSel').value=VIEWS[savedView]?savedView:DEFAULT_VIEW;
+$('viewSel').addEventListener('change', ()=>{ if(RAW_ROWS.length) setView($('viewSel').value, false); });
+['dateField','dateFrom','dateTo'].concat(FILTERS).forEach(id=>$(id).addEventListener('change', applyFilters));
+$('resetBtn').addEventListener('click', ()=>{
+  initDateBounds();
+  FILTERS.forEach(id=>$(id).value='all');
+  setDeptAll(true);
+  $('dateField').value='job_created';
+  applyFilters();
+});
+$('reloadBtn').addEventListener('click', ()=>loadData({isRefresh:true}));
+loadData();
+
+</script>
+</body>
+</html>
