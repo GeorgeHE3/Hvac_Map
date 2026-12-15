@@ -29,7 +29,21 @@
   .btn { padding:6px 14px; border:none; border-radius:6px; cursor:pointer; font-size:13px; font-weight:500; background:#1a73e8; color:#fff; font-family:inherit; }
   .btn.secondary { background:#f1f3f4; color:#3c4043; border:1px solid #dadce0; }
   .btn:hover { box-shadow:0 1px 3px rgba(0,0,0,.2); }
-  #map { flex:1; background:#e5e3df; }
+  #mapwrap { flex:1; position:relative; min-height:0; }
+  #map { position:absolute; inset:0; background:#e5e3df; }
+  #techBtn.on { background:#e8f0fe; border-color:#1a73e8; color:#1967d2; }
+  #techPanel { position:absolute; top:10px; right:56px; z-index:1000; width:400px; max-width:calc(100% - 70px); max-height:calc(100% - 260px); display:flex; flex-direction:column; background:#fff; border-radius:8px; box-shadow:0 2px 10px rgba(0,0,0,.3); font-size:12.5px; }
+  #techPanel[hidden] { display:none; }
+  .tp-head { padding:8px 10px; border-bottom:1px solid #e8eaed; display:flex; align-items:center; gap:6px; }
+  .tp-head button { margin-left:auto; border:none; background:none; font-size:15px; cursor:pointer; color:#5f6368; }
+  .tp-scroll { overflow:auto; }
+  #techPanel table { width:100%; border-collapse:collapse; }
+  #techPanel th { position:sticky; top:0; background:#f8f9fa; text-align:left; padding:5px 8px; font-weight:600; color:#5f6368; }
+  #techPanel td { padding:4px 8px; border-top:1px solid #f1f3f4; white-space:nowrap; }
+  #techPanel tbody tr { cursor:pointer; } #techPanel tbody tr:hover { background:#f1f3f4; }
+  .tn { max-width:150px; overflow:hidden; text-overflow:ellipsis; }
+  .zpill { color:#fff; border-radius:10px; padding:1px 7px; font-weight:600; }
+  .tp-note { padding:6px 10px; border-top:1px solid #e8eaed; color:#5f6368; font-size:11px; }
   .popup-lead { font-size:13px; line-height:1.5; min-width:200px; }
   .popup-lead .ref { font-weight:700; font-size:14px; color:#202124; }
   .popup-lead .row { margin-top:2px; }
@@ -83,7 +97,9 @@
     <div class="ctrl"><label for="modeSel">Show:</label>
       <select id="modeSel" style="font-weight:600;color:#1a73e8;border-color:#1a73e8">
         <option value="count">Lead count</option>
-        <option value="adl">ADL zones (G / Y / R)</option>
+        <option value="adl">ADL zones · $ per run</option>
+        <option value="cr">Closing ratio zones</option>
+        <option value="adp">ADP zones · $ per lead</option>
         <option value="revenue">Sold revenue</option>
       </select></div>
     <label class="chk" style="border-color:#d93025;color:#d93025"><input type="checkbox" id="unservedChk" style="accent-color:#d93025"> Unserved demand</label>
@@ -124,10 +140,17 @@
     <div class="ctrl"><label for="techFilter">Tech:</label><select id="techFilter"><option value="all">All</option></select></div>
     <div class="ctrl"><label for="dsrFilter">DSR:</label><select id="dsrFilter"><option value="all">All</option></select></div>
     <button class="btn secondary" id="resetBtn">Reset</button>
+    <button class="btn secondary" id="techBtn">Tech scorecard</button>
     <button class="btn" id="reloadBtn">🔄 Refresh</button>
     <div id="stats"></div>
   </div>
-  <div id="map"></div>
+  <div id="mapwrap"><div id="map"></div>
+    <div id="techPanel" hidden>
+      <div class="tp-head"><b>Tech scorecard</b> <span style="color:#5f6368">· click a row to filter</span><button id="techClose" title="Close">✕</button></div>
+      <div class="tp-scroll"><table><thead><tr><th>Tech</th><th>Runs</th><th>CR</th><th>ADL</th><th>Revenue</th></tr></thead><tbody id="techBody"></tbody></table></div>
+      <div id="techNote" class="tp-note"></div>
+    </div>
+  </div>
 </div>
 <div id="toast"></div>
 
@@ -168,8 +191,14 @@ const VIEWS = {
 };
 const DEFAULT_VIEW = 'hvac';
 const SOLD_MIN = 25;            // sold = job_status "Closed" or "Won" and sale_amount above $25
-const ADL_DEPTS = ['HVAC'];     // ADL = organic tech sales only (HVAC Sales / HVAC Repair Sales excluded)
-const ADL_MIN_LEADS = 3;        // ZIPs/clusters with fewer leads are grey (too few to judge)
+const ADL_DEPTS = ['HVAC'];     // zones use organic tech sales only (HVAC Sales / HVAC Repair Sales excluded)
+// Definitions follow the HVAC Repair Q4 2026 BUM Plan:
+//   ADL = sold revenue / runs     Closing ratio = sold jobs / runs     ADP = sold revenue / potentials (leads)
+const SCF_MAX = 150;            // a "sold job" for closing ratio must be above the service-call fee ($69/$119/$149)
+const BENCH = { months:3, top:5, minRuns:20, yellow:0.8 };   // green >= avg of top-5 techs over last 3 full months; yellow >= 80% of it
+const PLAN_Q4 = { adl:628, cr:0.73, adp:304 };               // Q4 2026 plan, December targets (HVAC Repair BUM Plan)
+const MIN_RUNS = 3;             // ZIPs/clusters with fewer runs are grey (too few to judge)
+const ADL_MIN_LEADS = 3;        // ADP zones: fewer leads = grey
 const UNSERVED = ["Don't Service Area", 'No Technician Available'];
 const LS_VIEW = 'hvac_leads_map_view';
 // ==================================================
@@ -185,25 +214,38 @@ const terrain = L.tileLayer(ESRI+'World_Topo_Map/MapServer/tile/{z}/{y}/{x}', { 
 roads.addTo(map);
 L.control.layers({ 'Map':roads, 'Satellite':satellite, 'Terrain':terrain }, null, { position:'topright', collapsed:true }).addTo(map);
 
-let MODE='count';                 // count | adl | revenue
-let CUTS={lo:0, hi:0};            // ADL thirds for the current filter
+let MODE='count';                 // count | adl | cr | adp | revenue
+let CUTS={lo:0, hi:0};            // ADP thirds for the current filter
+let BM={adl:0, cr:0, techs:[], period:''};   // live top-5 benchmark
 const ZONE_COL={g:'#188038', y:'#f9ab00', r:'#d93025', n:'#9aa0a6'};
-function zoneOf(leads, rev){ if(leads<ADL_MIN_LEADS) return 'n'; const v=rev/leads; return v>=CUTS.hi?'g':(v>=CUTS.lo?'y':'r'); }
+const ZONE_NAME={g:'Green',y:'Yellow',r:'Red',n:'Grey'};
+function zoneOf(leads, rev){ if(leads<ADL_MIN_LEADS) return 'n'; const v=rev/leads; return v>=CUTS.hi?'g':(v>=CUTS.lo?'y':'r'); }   // ADP thirds
+function zBench(v, bench){ return v>=bench?'g':(v>=bench*BENCH.yellow?'y':'r'); }
+function zADL(runs, rev){ return runs<MIN_RUNS?'n':zBench(rev/runs, BM.adl); }
+function zCR(runs, closes){ return runs<MIN_RUNS?'n':zBench(closes/runs, BM.cr); }
+function pctf(x){ return Math.round(x*100)+'%'; }
+function aggOf(arr){ const o={n:0,runs:0,closes:0,rev:0}; arr.forEach(d=>{ o.n++; if(d.run) o.runs++; if(d.close) o.closes++; if(d.sold) o.rev+=d.sale; }); return o; }
+function markLabel(o){
+  if(MODE==='adl') return { t:o.runs?kfmt(o.rev/o.runs):'–', c:ZONE_COL[zADL(o.runs,o.rev)] };
+  if(MODE==='cr') return { t:o.runs?pctf(o.closes/o.runs):'–', c:ZONE_COL[zCR(o.runs,o.closes)] };
+  if(MODE==='adp') return { t:kfmt(o.rev/o.n), c:ZONE_COL[zoneOf(o.n,o.rev)] };
+  if(MODE==='revenue') return { t:o.rev?kfmt(o.rev):'0', c:o.rev?'#0b8043':'#9aa0a6' };
+  return null;
+}
 function kfmt(n){ return n>=1e6?'$'+(n/1e6).toFixed(1)+'M':n>=1e3?'$'+Math.round(n/1e3)+'k':'$'+Math.round(n); }
 
 const cluster = L.markerClusterGroup({
   chunkedLoading:true, maxClusterRadius:45, spiderfyOnMaxZoom:true, disableClusteringAtZoom:14,
   iconCreateFunction: function(cl){
-    let total=0, rev=0;
-    cl.getAllChildMarkers().forEach(m=>{ total += (m.leadCount||1); rev += (m.rev||0); });   // sum leads, not markers
+    let total=0; const o={n:0,runs:0,closes:0,rev:0};
+    cl.getAllChildMarkers().forEach(m=>{ total += (m.leadCount||1); if(m.agg){ o.n+=m.agg.n; o.runs+=m.agg.runs; o.closes+=m.agg.closes; o.rev+=m.agg.rev; } });   // sum leads, not markers
     let size=28, cls='lc-s';
     if(total>=1000){ size=48; cls='lc-xl'; }
     else if(total>=200){ size=42; cls='lc-l'; }
     else if(total>=50){ size=36; cls='lc-m'; }
     else if(total>=10){ size=32; cls='lc-sm'; }
     let label=total, style='';
-    if(MODE==='adl'){ label=kfmt(rev/total); style=' style="background:'+ZONE_COL[zoneOf(total,rev)]+'"'; size+=6; }
-    else if(MODE==='revenue'){ label=kfmt(rev); style=' style="background:#0b8043"'; size+=6; }
+    const ml=markLabel(o); if(ml){ label=ml.t; style=' style="background:'+ml.c+'"'; size+=6; }
     return L.divIcon({ html:'<div'+style+'><span>'+label+'</span></div>', className:'lead-cluster '+cls, iconSize:[size,size] });
   }
 });
@@ -216,13 +258,20 @@ function updateLegend(){
   const d=legend._div; if(!d) return;
   const sw=(c,t)=>'<div><span class="dot" style="background:'+c+';border-color:'+c+'"></span>'+t+'</div>';
   let h;
+  const zl=(nm,bench,fmt,unit)=>sw(ZONE_COL.g,'Green: ≥ '+fmt(bench)+unit+' (top-5 avg)')+sw(ZONE_COL.y,'Yellow: '+fmt(bench*BENCH.yellow)+' – '+fmt(bench)+unit)+
+      sw(ZONE_COL.r,'Red: below '+fmt(bench*BENCH.yellow)+unit)+sw(ZONE_COL.n,'Grey: under '+MIN_RUNS+' runs');
+  const foot='<span style="font-size:11px;color:#5f6368">Benchmark = avg of top '+BENCH.top+' HVAC techs, '+esc(BM.period)+'<br>(min '+BENCH.minRuns+' runs). HVAC dept only: HVAC Sales and<br>HVAC Repair Sales are left out of zones.</span>';
   if(MODE==='adl'){
-    h='<b>ADL zones</b> <span style="color:#5f6368">(avg $ per lead · HVAC dept only)</span>'+
-      sw(ZONE_COL.g,'Green: ≥ '+money(CUTS.hi)+' / lead (top third)')+
-      sw(ZONE_COL.y,'Yellow: '+money(CUTS.lo)+' – '+money(CUTS.hi))+
-      sw(ZONE_COL.r,'Red: below '+money(CUTS.lo)+' (bottom third)')+
-      sw(ZONE_COL.n,'Grey: under '+ADL_MIN_LEADS+' leads')+
-      '<span style="font-size:11px;color:#5f6368">Number = ADL of that ZIP / area.<br>Organic tech sales only: HVAC Sales and<br>HVAC Repair Sales are left out of ADL.<br>Thirds are re-computed for your filters.</span>';
+    h='<b>ADL zones</b> <span style="color:#5f6368">(revenue per run)</span>'+zl('ADL',BM.adl,money,' / run')+
+      '<span style="font-size:11px;color:#5f6368">Q4 plan (Dec): '+money(PLAN_Q4.adl)+' / run</span><br>'+foot;
+  } else if(MODE==='cr'){
+    h='<b>Closing ratio zones</b> <span style="color:#5f6368">(sold ÷ runs)</span>'+zl('CR',BM.cr,pctf,'')+
+      '<span style="font-size:11px;color:#5f6368">Sold = sale above $'+SCF_MAX+' service-call fee.<br>Q4 plan (Dec): '+pctf(PLAN_Q4.cr)+'</span><br>'+foot;
+  } else if(MODE==='adp'){
+    h='<b>ADP zones</b> <span style="color:#5f6368">(revenue per lead · HVAC dept)</span>'+
+      sw(ZONE_COL.g,'Green: ≥ '+money(CUTS.hi)+' / lead (top third)')+sw(ZONE_COL.y,'Yellow: '+money(CUTS.lo)+' – '+money(CUTS.hi))+
+      sw(ZONE_COL.r,'Red: below '+money(CUTS.lo)+' (bottom third)')+sw(ZONE_COL.n,'Grey: under '+ADL_MIN_LEADS+' leads')+
+      '<span style="font-size:11px;color:#5f6368">Thirds re-computed for your filters. Q4 plan ADP: '+money(PLAN_Q4.adp)+'</span>';
   } else if(MODE==='revenue'){
     h='<b>Sold revenue</b>'+sw('#0b8043','Number = $ sold in that ZIP / area')+'<span style="font-size:11px;color:#5f6368">Sold = Closed or Won, sale over $'+SOLD_MIN+'.</span>';
   } else {
@@ -298,7 +347,7 @@ function processRows(rawRows){
   const c={ ad:idx('appointment_date'), ref:idx('job_reference'), loc:idx('location_name'), status:idx('lead_status'),
     jstat:idx('job_status'), reason:idx('lose_reason'), dept:idx('department'), zip:idx('customer_zip'),
     jtype:idx('job_type'), jsub:idx('job_sub_type'), region:idx('job_region'), sale:idx('sale_amount'),
-    city:idx('customer_city'), state:idx('customer_state'), tech:idx('assigned_tech'), dsr:idx('dispatcher'), mkt:idx('4abc') };
+    city:idx('customer_city'), state:idx('customer_state'), tech:idx('assigned_tech'), dsr:idx('dispatcher'), mkt:idx('4abc'), isRun:idx('is_run'), isSale:idx('is_sale') };
   if(c.zip<0 || c.dept<0) throw new Error('Columns customer_zip / department not found — check the ALL tab headers.');
   const g=(row,i)=> i>=0 && row[i]!=null ? String(row[i]).trim().replace(/\s+/g,' ') : '';
   const out=[]; let noZip=0;
@@ -313,8 +362,10 @@ function processRows(rawRows){
     out.push({ jc:toISO(g(row,iJC)), ad:toISO(g(row,c.ad)), ref:g(row,c.ref), loc:g(row,c.loc), status:g(row,c.status),
       jstat:jstat, reason:g(row,c.reason), dept:g(row,c.dept), mkt:chanOf(g(row,c.mkt)), jtype:g(row,c.jtype), jsub:g(row,c.jsub),
       region:g(row,c.region), tech:g(row,c.tech), dsr:g(row,c.dsr), city:g(row,c.city), state:g(row,c.state),
-      sale:sale, sold:((jstat.toLowerCase()==='closed' || jstat.toLowerCase()==='won') && sale>SOLD_MIN),
+      sale:sale, sold:(c.isSale>=0 ? g(row,c.isSale)==='1' : ((jstat.toLowerCase()==='closed' || jstat.toLowerCase()==='won') && sale>SOLD_MIN)),
+      run:(c.isRun>=0 ? g(row,c.isRun)==='1' : false),
       zip:zip, lat:coord[0], lng:coord[1] });
+    const o=out[out.length-1]; o.close = o.sold && o.sale>SCF_MAX;
   }
   return { rows:out, noZip:noZip };
 }
@@ -351,16 +402,19 @@ function buildMarkers(rows){
   const markers=[];
   groups.forEach((arr,key)=>{
     const [lat,lng]=key.split(',').map(Number);
-    const n=arr.length, rev=arr.reduce((s,d)=>s+(d.sold?d.sale:0),0);
+    const n=arr.length, ag=aggOf(arr), rev=ag.rev;
     let size=Math.min(14+Math.round(Math.sqrt(n)*4), 40), label=n, bg='';
-    if(MODE==='adl'){ label=kfmt(rev/n); bg='background:'+ZONE_COL[zoneOf(n,rev)]+';'; size=Math.max(size,30); }
-    else if(MODE==='revenue'){ label=rev?kfmt(rev):'0'; bg='background:'+(rev?'#0b8043':'#9aa0a6')+';'; size=Math.max(size,30); }
+    const ml=markLabel(ag); if(ml){ label=ml.t; bg='background:'+ml.c+';'; size=Math.max(size,30); }
     const icon=L.divIcon({ className:'count-icon', html:'<div style="width:'+size+'px;height:'+size+'px;'+bg+'">'+label+'</div>', iconSize:[size,size], iconAnchor:[size/2,size/2] });
     const m=L.marker([lat,lng],{icon:icon});
-    m.leadCount=n; m.rev=rev;
+    m.leadCount=n; m.agg=ag;
     m.bindPopup(()=>{   // built only when opened
-      const aa=arr.filter(d=>ADL_DEPTS.indexOf(d.dept)>=0), an=aa.length, ar=aa.reduce((s,d)=>s+(d.sold?d.sale:0),0);
-      const adlLine='<div style="margin-bottom:6px;font-size:12px">'+(an?'<b>ADL '+esc(money(ar/an))+'</b> per HVAC lead · '+(an<ADL_MIN_LEADS?'too few HVAC leads to zone':'<span style="color:'+ZONE_COL[zoneOf(an,ar)]+';font-weight:700">'+({g:'Green',y:'Yellow',r:'Red'})[zoneOf(an,ar)]+' zone</span>'):'<span style="color:#5f6368">No HVAC-dept leads here (ADL n/a)</span>')+'</div>';
+      const h=aggOf(arr.filter(d=>ADL_DEPTS.indexOf(d.dept)>=0));
+      const zt=(z)=>'<span style="color:'+ZONE_COL[z]+';font-weight:700">'+ZONE_NAME[z]+'</span>';
+      const adlLine='<div style="margin-bottom:6px;font-size:12px;background:#f8f9fa;border-radius:6px;padding:5px 7px">'+(h.n?
+        '<b>HVAC dept:</b> '+h.n+' leads · '+h.runs+' runs · '+h.closes+' sold<br>'+
+        (h.runs?'ADL <b>'+esc(money(h.rev/h.runs))+'</b>/run '+zt(zADL(h.runs,h.rev))+' · CR <b>'+pctf(h.closes/h.runs)+'</b> '+zt(zCR(h.runs,h.closes)):'No runs yet')+
+        ' · ADP <b>'+esc(money(h.rev/h.n))+'</b>/lead':'<span style="color:#5f6368">No HVAC-dept leads here</span>')+'</div>';
       if(n===1) return '<div class="popup-lead">'+adlLine+leadHtml(arr[0])+'</div>';
       const booked=arr.filter(d=>(d.status||'').toLowerCase()==='booked').length;
       const sold=arr.filter(d=>d.sold), rev=sold.reduce((s,d)=>s+d.sale,0);
@@ -406,13 +460,14 @@ function applyFilters(){
   });
   // ADL thirds across ZIPs with enough leads
   const adlRows=rows.filter(d=>ADL_DEPTS.indexOf(d.dept)>=0);
+  const H=aggOf(adlRows);
   const adlRev=adlRows.reduce((s,d)=>s+(d.sold?d.sale:0),0), adlVal=adlRows.length?adlRev/adlRows.length:0;
   const zg=new Map(); adlRows.forEach(d=>{ const k=d.zip; const o=zg.get(k)||{n:0,r:0}; o.n++; if(d.sold) o.r+=d.sale; zg.set(k,o); });
   const adls=Array.from(zg.values()).filter(o=>o.n>=ADL_MIN_LEADS).map(o=>o.r/o.n).sort((a,b)=>a-b);
   const q=p=>adls.length?adls[Math.floor(p*(adls.length-1))]:0;
   CUTS={lo:q(1/3), hi:q(2/3)}; if(CUTS.hi<=CUTS.lo) CUTS.hi=CUTS.lo+0.01;
   cluster.clearLayers();
-  cluster.addLayers(buildMarkers(MODE==='adl'?adlRows:rows));
+  cluster.addLayers(buildMarkers((MODE==='adl'||MODE==='cr'||MODE==='adp')?adlRows:rows));
   // unserved demand (ignores status / lose-reason filters, keeps the rest)
   unservedLayer.clearLayers();
   let unservedN=0;
@@ -440,22 +495,30 @@ function applyFilters(){
   const booked=rows.filter(d=>(d.status||'').toLowerCase()==='booked').length;
   const sold=rows.filter(d=>d.sold), rev=sold.reduce((s,d)=>s+d.sale,0);
   const pct=rows.length?Math.round(booked/rows.length*100):0;
+  const runsN=rows.filter(d=>d.run).length, closesN=rows.filter(d=>d.close).length;
   $('stats').innerHTML='Showing: <b>'+rows.length.toLocaleString('en')+'</b> leads of '+ALL_ROWS.length.toLocaleString('en')+
     ' · Booked <b>'+booked.toLocaleString('en')+'</b> ('+pct+'%)'+
     ' · Sold <b>'+sold.length.toLocaleString('en')+'</b> · <b>'+money(rev)+'</b>'+
-    ' · ADL (HVAC) <b>'+money(adlVal)+'</b>'+
+    ' · <span title="HVAC dept, revenue per run">ADL</span> <b>'+money(H.runs?H.rev/H.runs:0)+'</b>'+
+    ' · CR <b>'+(H.runs?pctf(H.closes/H.runs):'–')+'</b>'+
+    ' · ADP <b>'+money(adlVal)+'</b>'+
     ' · <b>'+cluster.getLayers().length.toLocaleString('en')+'</b> ZIP points';
   // funnel + zone mix
-  const zc={g:0,y:0,r:0,n:0}; zg.forEach(o=>zc[zoneOf(o.n,o.r)]++);
+  const zc={g:0,y:0,r:0,n:0};
+  const zipAgg=new Map(); adlRows.forEach(d=>{ if(!zipAgg.has(d.zip)) zipAgg.set(d.zip,[]); zipAgg.get(d.zip).push(d); });
+  zipAgg.forEach(arr=>{ const o=aggOf(arr); zc[MODE==='cr'?zCR(o.runs,o.closes):MODE==='adp'?zoneOf(o.n,o.rev):zADL(o.runs,o.rev)]++; });
   const step=(lbl,val,sub)=>'<div class="fstep"><div class="fv">'+val+'</div><div class="fl">'+lbl+(sub?'<br><span>'+sub+'</span>':'')+'</div></div>';
   funnel._div.innerHTML='<b>Funnel</b> <span style="color:#5f6368">(current filters)</span><div class="frow">'+
     step('Leads', rows.length.toLocaleString('en'))+'<div class="farr">›</div>'+
     step('Booked', booked.toLocaleString('en'), pct+'% of leads')+'<div class="farr">›</div>'+
-    step('Sold', sold.length.toLocaleString('en'), (booked?Math.round(sold.length/booked*100):0)+'% of booked')+'<div class="farr">›</div>'+
-    step('Revenue', kfmt(rev), 'ADL (HVAC) '+money(adlVal))+'</div>'+
-    '<div class="fzones"><span style="color:'+ZONE_COL.g+'">● '+zc.g+' green</span> <span style="color:#b06000">● '+zc.y+' yellow</span> <span style="color:'+ZONE_COL.r+'">● '+zc.r+' red</span> <span style="color:#5f6368">● '+zc.n+' grey ZIPs</span>'+
+    step('Runs', runsN.toLocaleString('en'), (booked?Math.round(runsN/booked*100):0)+'% of booked')+'<div class="farr">›</div>'+
+    step('Sold', closesN.toLocaleString('en'), (runsN?Math.round(closesN/runsN*100):0)+'% closing')+'<div class="farr">›</div>'+
+    step('Revenue', kfmt(rev), 'ADL '+money(runsN?rev/runsN:0))+'</div>'+
+    '<div class="fzones" style="color:#5f6368">HVAC dept: ADL <b>'+money(H.runs?H.rev/H.runs:0)+'</b> vs top-5 '+money(BM.adl)+' · CR <b>'+(H.runs?pctf(H.closes/H.runs):'–')+'</b> vs '+pctf(BM.cr)+' · ADP <b>'+money(adlVal)+'</b></div>'+
+    '<div class="fzones">'+(MODE==='cr'?'CR':MODE==='adp'?'ADP':'ADL')+' zones: <span style="color:'+ZONE_COL.g+'">● '+zc.g+' green</span> <span style="color:#b06000">● '+zc.y+' yellow</span> <span style="color:'+ZONE_COL.r+'">● '+zc.r+' red</span> <span style="color:#5f6368">● '+zc.n+' grey ZIPs</span>'+
     ($('unservedChk').checked?' · <span style="color:#d93025">✕ '+unservedN.toLocaleString('en')+' unserved</span>':'')+'</div>';
   updateLegend();
+  renderTechs(adlRows);
 }
 
 function initDateBounds(){
@@ -489,6 +552,32 @@ function buildDeptChecks(){
 }
 function setDeptAll(on){ document.querySelectorAll('#deptChecks input').forEach(c=>c.checked=on); }
 
+// live benchmark: average of the top-5 HVAC techs over the last 3 complete months (by job_created)
+function computeBench(){
+  const now=new Date(), ms=[];
+  for(let i=BENCH.months;i>=1;i--){ const d=new Date(now.getFullYear(), now.getMonth()-i, 1); ms.push(d.getFullYear()+'-'+('0'+(d.getMonth()+1)).slice(-2)); }
+  const T=new Map();
+  RAW_ROWS.forEach(d=>{ if(ADL_DEPTS.indexOf(d.dept)<0 || !d.run || !d.tech || !d.jc || ms.indexOf(d.jc.slice(0,7))<0) return;
+    const o=T.get(d.tech)||{runs:0,closes:0,rev:0}; o.runs++; if(d.close) o.closes++; if(d.sold) o.rev+=d.sale; T.set(d.tech,o); });
+  const L=Array.from(T.entries()).filter(e=>e[1].runs>=BENCH.minRuns).map(e=>({t:e[0],runs:e[1].runs,adl:e[1].rev/e[1].runs,cr:e[1].closes/e[1].runs}));
+  const top=(k)=>L.slice().sort((a,b)=>b[k]-a[k]).slice(0,BENCH.top);
+  const avg=(arr,k)=>arr.length?arr.reduce((s,x)=>s+x[k],0)/arr.length:0;
+  const mn=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'], lab=m=>mn[parseInt(m.slice(5))-1];
+  BM={ adl:avg(top('adl'),'adl')||PLAN_Q4.adl, cr:avg(top('cr'),'cr')||PLAN_Q4.cr, topAdl:top('adl').map(x=>x.t), topCr:top('cr').map(x=>x.t),
+       period:lab(ms[0])+'–'+lab(ms[ms.length-1])+' '+ms[ms.length-1].slice(0,4) };
+}
+
+function renderTechs(adlRows){
+  const box=$('techPanel'); if(!box || box.hidden) return;
+  const T=new Map(); adlRows.forEach(d=>{ if(!d.tech) return; if(!T.has(d.tech)) T.set(d.tech,[]); T.get(d.tech).push(d); });
+  const L=Array.from(T.entries()).map(e=>Object.assign({t:e[0]},aggOf(e[1]))).filter(o=>o.runs>=1).sort((a,b)=>(b.rev/b.runs)-(a.rev/a.runs));
+  const cell=(z,txt)=>'<td><span class="zpill" style="background:'+ZONE_COL[z]+'">'+txt+'</span></td>';
+  $('techBody').innerHTML=L.map(o=>'<tr data-t="'+esc(o.t)+'"><td class="tn">'+esc(o.t)+(BM.topAdl&&BM.topAdl.indexOf(o.t)>=0?' <span title="Top-5 ADL benchmark tech">★</span>':'')+'</td><td>'+o.runs+'</td>'+
+    cell(zCR(o.runs,o.closes),pctf(o.closes/o.runs))+cell(zADL(o.runs,o.rev),money(o.rev/o.runs))+'<td>'+kfmt(o.rev)+'</td></tr>').join('')||'<tr><td colspan="5" style="color:#5f6368">No runs for these filters</td></tr>';
+  $('techNote').innerHTML='Current filters · HVAC dept · grey = under '+MIN_RUNS+' runs<br>Zones vs top-5 avg ('+esc(BM.period)+'): ADL '+money(BM.adl)+' · CR '+pctf(BM.cr)+' · ★ = top-5 tech';
+  $('techBody').querySelectorAll('tr[data-t]').forEach(tr=>tr.onclick=()=>{ $('techFilter').value=tr.dataset.t; applyFilters(); });
+}
+
 function setView(key, keepDates){
   if(!VIEWS[key]) key=DEFAULT_VIEW;
   const v=VIEWS[key];
@@ -497,6 +586,7 @@ function setView(key, keepDates){
   document.title='Leads Map — '+v.label+' (live)';
   try{ localStorage.setItem(LS_VIEW,key); }catch(e){}
   ALL_ROWS = v.depts ? RAW_ROWS.filter(d=>v.depts.indexOf(d.dept)!==-1) : RAW_ROWS.slice();
+  computeBench();
   buildDeptChecks();
   fillSelect('reasonFilter', uniqSorted('reason'));
   fillSelect('assetFilter', uniqSorted('loc'));
@@ -584,7 +674,7 @@ $('viewSel').value=VIEWS[savedView]?savedView:DEFAULT_VIEW;
 $('viewSel').addEventListener('change', ()=>{ if(RAW_ROWS.length) setView($('viewSel').value, false); });
 ['dateField','dateFrom','dateTo','unservedChk'].concat(FILTERS).forEach(id=>$(id).addEventListener('change', applyFilters));
 $('modeSel').addEventListener('change', ()=>{ MODE=$('modeSel').value; try{localStorage.setItem('hvac_map_mode',MODE);}catch(e){} applyFilters(); });
-try{ const sm=localStorage.getItem('hvac_map_mode'); if(sm){ MODE=sm; $('modeSel').value=sm; } }catch(e){}
+try{ const sm=localStorage.getItem('hvac_map_mode'); if(sm && $('modeSel').querySelector('option[value="'+sm+'"]')){ MODE=sm; $('modeSel').value=sm; } }catch(e){}
 $('resetBtn').addEventListener('click', ()=>{
   initDateBounds();
   FILTERS.forEach(id=>$(id).value='all');
@@ -593,6 +683,8 @@ $('resetBtn').addEventListener('click', ()=>{
   applyFilters();
 });
 $('reloadBtn').addEventListener('click', ()=>loadData({isRefresh:true}));
+$('techBtn').addEventListener('click', ()=>{ const p=$('techPanel'); p.hidden=!p.hidden; $('techBtn').classList.toggle('on',!p.hidden); if(!p.hidden) applyFilters(); });
+$('techClose').addEventListener('click', ()=>{ $('techPanel').hidden=true; $('techBtn').classList.remove('on'); });
 loadData();
 
 </script>
