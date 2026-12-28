@@ -33,7 +33,18 @@
   #map { position:absolute; inset:0; background:#e5e3df; }
   #techBtn.on { background:#e8f0fe; border-color:#1a73e8; color:#1967d2; }
   #techPanel { position:absolute; top:10px; right:56px; z-index:1000; width:400px; max-width:calc(100% - 70px); max-height:calc(100% - 260px); display:flex; flex-direction:column; background:#fff; border-radius:8px; box-shadow:0 2px 10px rgba(0,0,0,.3); font-size:12.5px; }
-  #techPanel[hidden] { display:none; }
+  #techPanel[hidden], #areaPanel[hidden] { display:none; }
+  #areaPanel { position:absolute; top:10px; left:56px; z-index:1000; width:520px; max-width:calc(100% - 70px); max-height:calc(100% - 290px); display:flex; flex-direction:column; background:#fff; border-radius:8px; box-shadow:0 2px 10px rgba(0,0,0,.3); font-size:12.5px; }
+  #areaPanel table { width:100%; border-collapse:collapse; }
+  #areaPanel th { position:sticky; top:0; background:#f8f9fa; text-align:left; padding:5px 6px; font-weight:600; color:#5f6368; }
+  #areaPanel td { padding:4px 6px; border-top:1px solid #f1f3f4; white-space:nowrap; }
+  #areaPanel tbody tr { cursor:pointer; } #areaPanel tbody tr:hover { background:#f1f3f4; }
+  .area-icon, .area-dot { background:transparent; border:none; }
+  .area-dot div { width:100%; height:100%; border-radius:50%; border:2px solid #fff; box-shadow:0 1px 2px rgba(0,0,0,.4); box-sizing:border-box; opacity:.85; }
+  #areaPanel .tn { max-width:170px; }
+  .area-icon div { position:relative; display:flex; flex-direction:column; align-items:center; justify-content:center; color:#fff; border:3px solid #fff; border-radius:50%; box-shadow:0 2px 6px rgba(0,0,0,.45); box-sizing:border-box; text-align:center; line-height:1.1; opacity:.93; }
+  .area-icon b { font-size:13px; } .area-icon span { font-size:9.5px; font-weight:500; max-width:90%; overflow:hidden; white-space:nowrap; }
+  .area-icon i { position:absolute; top:-5px; right:-5px; font-style:normal; font-weight:800; color:#fff; background:#d93025; border:2px solid #fff; border-radius:50%; width:20px; height:20px; font-size:12px; line-height:16px; box-shadow:0 1px 3px rgba(0,0,0,.4); }
   .tp-head { padding:8px 10px; border-bottom:1px solid #e8eaed; display:flex; align-items:center; gap:6px; }
   .tp-head button { margin-left:auto; border:none; background:none; font-size:15px; cursor:pointer; color:#5f6368; }
   .tp-scroll { overflow:auto; }
@@ -103,6 +114,8 @@
         <option value="revenue">Sold revenue</option>
       </select></div>
     <label class="chk" style="border-color:#d93025;color:#d93025"><input type="checkbox" id="unservedChk" style="accent-color:#d93025"> Unserved demand</label>
+    <label class="chk" style="border-color:#7b1fa2;color:#7b1fa2"><input type="checkbox" id="areaChk" style="accent-color:#7b1fa2"> Area view</label>
+    <select id="areaSel" hidden style="padding:6px 8px;border:1px solid #7b1fa2;border-radius:6px;color:#7b1fa2;font-weight:600;font-family:inherit"><option value="city">By city</option><option value="county">By county</option></select>
     <select id="viewSel" hidden></select>
     <div class="ctrl">
       <label for="dateField">Date by:</label>
@@ -149,6 +162,11 @@
       <div class="tp-head"><b>Tech scorecard</b> <span style="color:#5f6368">· click a row to filter</span><button id="techClose" title="Close">✕</button></div>
       <div class="tp-scroll"><table><thead><tr><th>Tech</th><th>Runs</th><th>CR</th><th>ADL</th><th>Revenue</th></tr></thead><tbody id="techBody"></tbody></table></div>
       <div id="techNote" class="tp-note"></div>
+    </div>
+    <div id="areaPanel" class="sidepanel" hidden>
+      <div class="tp-head"><b>Areas</b> <span style="color:#5f6368">· click a row to zoom</span><button id="areaClose" title="Close">✕</button></div>
+      <div class="tp-scroll"><table><thead><tr><th>Area</th><th title="Leads per month">Ld/mo</th><th>Runs</th><th>CR</th><th>ADL</th><th>Rev</th><th title="Unserved leads">Unsrv</th><th title="Techs with 3+ runs here">Techs</th></tr></thead><tbody id="areaBody"></tbody></table></div>
+      <div id="areaNote" class="tp-note"></div>
     </div>
   </div>
 </div>
@@ -199,6 +217,7 @@ const PLAN_Q4 = { adl:628, cr:0.73, adp:304 };               // Q4 2026 plan, De
 // Each department is judged against its own benchmark: top-5 techs if enough data, else these plan targets,
 // else the department's own 12-month average.
 const DEPT_PLAN = { 'HVAC':{adl:628, cr:0.73, src:'Q4 plan'}, 'HVAC Sales':{adl:1672, cr:0.29, src:'Q4 plan (HVAC Sales BUM)'} };
+const COUNTY_SRC = 'https://cdn.jsdelivr.net/gh/scpike/us-state-county-zip@8bd38a600ec137bb0162c0761da4ea3de3eb951f/geo-data.csv';   // ZIP -> county (loaded only when Area view is on)
 const MIN_RUNS = 3;             // ZIPs/clusters with fewer runs are grey (too few to judge)
 const ADL_MIN_LEADS = 3;        // ADP zones: fewer leads = grey
 const UNSERVED = ["Don't Service Area", 'No Technician Available'];
@@ -473,8 +492,13 @@ function applyFilters(){
   const adls=Array.from(zg.values()).filter(o=>o.n>=ADL_MIN_LEADS).map(o=>o.r/o.n).sort((a,b)=>a-b);
   const q=p=>adls.length?adls[Math.floor(p*(adls.length-1))]:0;
   CUTS={lo:q(1/3), hi:q(2/3)}; if(CUTS.hi<=CUTS.lo) CUTS.hi=CUTS.lo+0.01;
-  cluster.clearLayers();
-  cluster.addLayers(buildMarkers((MODE==='adl'||MODE==='cr'||MODE==='adp')?adlRows:rows));
+  cluster.clearLayers(); areaLayer.clearLayers();
+  const baseOk=d=>{ if(!deptOn.has(d.dept)) return false; if(f.mktFilter!=='all' && d.mkt!==f.mktFilter) return false;
+    if(f.assetFilter!=='all' && d.loc!==f.assetFilter) return false; const dv=(field==='job_created')?d.jc:d.ad;
+    if(from && (!dv || dv<from)) return false; if(to && (!dv || dv>to)) return false; return true; };
+  const areaOn=$('areaChk').checked;
+  if(areaOn) renderAreas(rows, baseOk, from, to);
+  else { cluster.addLayers(buildMarkers(rows)); $('areaPanel').hidden=true; }
   // unserved demand (ignores status / lose-reason filters, keeps the rest)
   unservedLayer.clearLayers();
   let unservedN=0;
@@ -509,11 +533,13 @@ function applyFilters(){
     ' · <span title="revenue per run">ADL</span> <b>'+money(H.runs?H.rev/H.runs:0)+'</b>'+
     ' · CR <b>'+(H.runs?pctf(H.closes/H.runs):'–')+'</b>'+
     ' · ADP <b>'+money(adlVal)+'</b>'+
-    ' · <b>'+cluster.getLayers().length.toLocaleString('en')+'</b> ZIP points';
+    ' · <b>'+(areaOn?areaLayer.getLayers().length.toLocaleString('en')+'</b> '+($('areaSel').value==='county'?'counties':'cities'):cluster.getLayers().length.toLocaleString('en')+'</b> ZIP points');
   // funnel + zone mix
   const zc={g:0,y:0,r:0,n:0};
   const zipAgg=new Map(); adlRows.forEach(d=>{ if(!zipAgg.has(d.zip)) zipAgg.set(d.zip,[]); zipAgg.get(d.zip).push(d); });
-  zipAgg.forEach(arr=>{ const o=aggOf(arr); zc[MODE==='cr'?zCR(o):MODE==='adp'?zoneOf(o.n,o.rev):zADL(o)]++; });
+  const zfun=o=>MODE==='cr'?zCR(o):MODE==='adp'?zoneOf(o.n,o.rev):zADL(o);
+  if(areaOn) AREAS.forEach(o=>zc[zfun(o)]++); else zipAgg.forEach(arr=>{ zc[zfun(aggOf(arr))]++; });
+  const zunit=areaOn?($('areaSel').value==='county'?'counties':'cities'):'ZIPs';
   const step=(lbl,val,sub)=>'<div class="fstep"><div class="fv">'+val+'</div><div class="fl">'+lbl+(sub?'<br><span>'+sub+'</span>':'')+'</div></div>';
   funnel._div.innerHTML='<b>Funnel</b> <span style="color:#5f6368">(current filters)</span><div class="frow">'+
     step('Leads', rows.length.toLocaleString('en'))+'<div class="farr">›</div>'+
@@ -522,7 +548,7 @@ function applyFilters(){
     step('Sold', closesN.toLocaleString('en'), (runsN?Math.round(closesN/runsN*100):0)+'% closing')+'<div class="farr">›</div>'+
     step('Revenue', kfmt(rev), 'ADL '+money(runsN?rev/runsN:0))+'</div>'+
     '<div class="fzones" style="color:#5f6368">ADL <b>'+money(H.runs?H.rev/H.runs:0)+'</b> vs bar '+money(H.runs?H.eAdl/H.runs:0)+' · CR <b>'+(H.runs?pctf(H.closes/H.runs):'–')+'</b> vs '+(H.runs?pctf(H.eCr/H.runs):'–')+' · ADP <b>'+money(adlVal)+'</b></div>'+
-    '<div class="fzones">'+(MODE==='cr'?'CR':MODE==='adp'?'ADP':'ADL')+' zones: <span style="color:'+ZONE_COL.g+'">● '+zc.g+' green</span> <span style="color:#b06000">● '+zc.y+' yellow</span> <span style="color:'+ZONE_COL.r+'">● '+zc.r+' red</span> <span style="color:#5f6368">● '+zc.n+' grey ZIPs</span>'+
+    '<div class="fzones">'+(MODE==='cr'?'CR':MODE==='adp'?'ADP':'ADL')+' zones: <span style="color:'+ZONE_COL.g+'">● '+zc.g+' green</span> <span style="color:#b06000">● '+zc.y+' yellow</span> <span style="color:'+ZONE_COL.r+'">● '+zc.r+' red</span> <span style="color:#5f6368">● '+zc.n+' grey '+zunit+'</span>'+
     ($('unservedChk').checked?' · <span style="color:#d93025">✕ '+unservedN.toLocaleString('en')+' unserved</span>':'')+'</div>';
   updateLegend();
   renderTechs(adlRows);
@@ -558,6 +584,81 @@ function buildDeptChecks(){
   box.querySelectorAll('input').forEach(c=>c.addEventListener('change', applyFilters));
 }
 function setDeptAll(on){ document.querySelectorAll('#deptChecks input').forEach(c=>c.checked=on); }
+
+// ---------- Area view (opt-in): one bubble per city or county ----------
+const areaLayer = L.layerGroup().addTo(map);
+let COUNTY=null, countyLoading=false, AREAS=[];
+async function loadCounty(){
+  if(COUNTY||countyLoading) return; countyLoading=true;
+  try{ const t=await (await fetch(COUNTY_SRC)).text(); const rows=parseCSV(t), h=rows[0]; const iz=h.indexOf('zipcode'), ic=h.indexOf('county'), is=h.indexOf('state_abbr');
+    const m={}; for(let i=1;i<rows.length;i++){ const r=rows[i]; if(r[iz]) m[String(r[iz]).padStart(5,'0')]=r[ic]+' County, '+r[is]; } COUNTY=m; }
+  catch(e){ COUNTY={}; showToast('Could not load the county table — showing cities instead', false); $('areaSel').value='city'; }
+  countyLoading=false; applyFilters();
+}
+function titleCase(s){ return String(s||'').toLowerCase().replace(/\b([a-z])/g,c=>c.toUpperCase()); }
+function areaKey(d, lvl){
+  if(lvl==='county') return (COUNTY&&COUNTY[d.zip]) || 'Unknown county, '+(d.state||'?');
+  return d.city ? titleCase(d.city)+', '+(d.state||'') : 'Unknown city, '+(d.state||'?');
+}
+function renderAreas(rows, baseOk, from, to){
+  const lvl=$('areaSel').value;
+  if(lvl==='county' && !COUNTY) loadCounty();
+  if(lvl==='county' && !COUNTY){ $('areaBody').innerHTML='<tr><td colspan="8" style="color:#5f6368">Loading counties…</td></tr>'; $('areaPanel').hidden=false; return; }
+  // period length in months (for per-month demand)
+  const d0=from?new Date(from):null, d1=to?new Date(to):new Date();
+  const months=Math.max(1, d0 ? ((Math.min(d1,new Date())-d0)/86400000)/30.44 : 12);
+  const G=new Map();
+  rows.forEach(d=>{ const k=areaKey(d,lvl); if(!G.has(k)) G.set(k,{rows:[],lat:0,lng:0,uns:0,unsNoTech:0}); const g=G.get(k); g.rows.push(d); g.lat+=d.lat; g.lng+=d.lng; });
+  ALL_ROWS.forEach(d=>{ if(UNSERVED.indexOf(d.reason)<0 || !baseOk(d)) return; const k=areaKey(d,lvl); const g=G.get(k); if(!g) return; g.uns++; if(d.reason==='No Technician Available') g.unsNoTech++; });
+  const AR=[];
+  G.forEach((g,k)=>{
+    const o=aggOf(g.rows); g.lat/=g.rows.length; g.lng/=g.rows.length;
+    const T=new Map(); g.rows.forEach(d=>{ if(!d.run||!d.tech) return; const t=T.get(d.tech)||{runs:0,rev:0}; t.runs++; if(d.sold) t.rev+=d.sale; T.set(d.tech,t); });
+    const techs=Array.from(T.entries()).sort((a,b)=>b[1].runs-a[1].runs);
+    const active=techs.filter(t=>t[1].runs>=MIN_RUNS);
+    AR.push(Object.assign({k:k, lat:g.lat, lng:g.lng, uns:g.uns, unsNoTech:g.unsNoTech, techs:techs, active:active.length, perMo:o.n/months, runsPerTechMo:active.length?o.runs/active.length/months:0}, o));
+  });
+  AR.sort((a,b)=>b.n-a.n);
+  const maxN=AR.length?AR[0].n:1;
+  AR.forEach(o=>{
+    const ml=markLabel(o)||{t:o.n.toLocaleString('en'), c:'#1a73e8'};
+    const gap = o.uns>=3 && o.uns/(o.n+o.uns)>=0.2;
+    const small = o.perMo<1 && o.runs<MIN_RUNS*2;   // tiny areas: small dot, no label, to keep the map readable
+    const size= small ? 14 : Math.round(40+40*Math.sqrt(o.n/maxN));
+    const icon= small ? L.divIcon({className:'area-dot', iconSize:[size,size], iconAnchor:[size/2,size/2], html:'<div style="background:'+ml.c+'"></div>'})
+                      : L_divArea(size, ml, o.k.split(',')[0], gap);
+    const m=L.marker([o.lat,o.lng],{icon:icon, zIndexOffset:o.n});
+    m.bindPopup(()=>areaPopup(o, months),{maxWidth:360});
+    m.addTo(areaLayer); o.marker=m;
+  });
+  AREAS=AR;
+  // table
+  const zc=(z,txt)=>'<td><span class="zpill" style="background:'+ZONE_COL[z]+'">'+txt+'</span></td>';
+  $('areaBody').innerHTML=AR.map((o,i)=>'<tr data-i="'+i+'"><td class="tn" title="'+esc(o.k)+'">'+esc(o.k)+'</td><td>'+o.perMo.toFixed(1)+'</td><td>'+o.runs+'</td>'+
+    (o.runs?zc(zCR(o),pctf(o.closes/o.runs))+zc(zADL(o),money(o.rev/o.runs)):'<td>–</td><td>–</td>')+'<td>'+kfmt(o.rev)+'</td>'+
+    '<td'+(o.uns?' style="color:#d93025;font-weight:600"':'')+'>'+o.uns+'</td><td>'+o.active+'</td></tr>').join('')||'<tr><td colspan="8" style="color:#5f6368">No leads for these filters</td></tr>';
+  $('areaBody').querySelectorAll('tr[data-i]').forEach(tr=>tr.onclick=()=>{ const o=AR[+tr.dataset.i]; map.setView([o.lat,o.lng], Math.max(map.getZoom(), lvl==='county'?9:11)); o.marker.openPopup(); });
+  $('areaNote').innerHTML='Leads/mo over the selected dates ('+months.toFixed(1)+' mo) · Unserved = lost to "Don\'t Service Area" / "No Technician Available" · Techs = ≥'+MIN_RUNS+' runs here · <b style="color:#d93025">!</b> = unserved ≥ 20% of demand · small dots = under 1 lead/mo';
+  $('areaPanel').hidden=false;
+}
+function L_divArea(size, ml, name, gap){
+  return L.divIcon({ className:'area-icon', iconSize:[size,size], iconAnchor:[size/2,size/2],
+    html:'<div style="width:'+size+'px;height:'+size+'px;background:'+ml.c+'"><b>'+esc(ml.t)+'</b><span>'+esc(name.length>14?name.slice(0,13)+'…':name)+'</span>'+(gap?'<i title="Coverage gap: many leads lost to no service / no tech">!</i>':'')+'</div>' });
+}
+function areaPopup(o, months){
+  const zt=(z)=>'<span style="color:'+ZONE_COL[z]+';font-weight:700">'+ZONE_NAME[z]+'</span>';
+  const r=(k,v)=>'<div class="row"><span class="k">'+k+'</span> '+v+'</div>';
+  return '<div class="popup-lead"><div class="ref">'+esc(o.k)+'</div>'+
+    r('Leads:', '<b>'+o.n.toLocaleString('en')+'</b> ('+o.perMo.toFixed(1)+' / month)')+
+    r('Runs:', o.runs+' · sold '+o.closes)+
+    (o.runs? r('ADL:', '<b>'+esc(money(o.rev/o.runs))+'</b> / run '+zt(zADL(o))+' <span style="color:#5f6368">(bar '+esc(money(o.eAdl/o.runs))+')</span>')+
+             r('Closing:', '<b>'+pctf(o.closes/o.runs)+'</b> '+zt(zCR(o))+' <span style="color:#5f6368">(bar '+pctf(o.eCr/o.runs)+')</span>') : r('ADL:','no runs yet'))+
+    r('ADP:', esc(money(o.rev/o.n))+' / lead · revenue '+esc(kfmt(o.rev)))+
+    r('Unserved:', (o.uns?'<b style="color:#d93025">'+o.uns+'</b>':'0')+' lost leads'+(o.uns?' ('+o.unsNoTech+' "no technician")':''))+
+    r('Techs here:', o.active+' with ≥'+MIN_RUNS+' runs'+(o.active?' · '+o.runsPerTechMo.toFixed(1)+' runs/tech/mo':''))+
+    (o.techs.length?'<div class="row" style="color:#5f6368;margin-top:4px">'+o.techs.slice(0,4).map(t=>esc(t[0])+' '+t[1].runs+' runs · '+esc(money(t[1].rev/t[1].runs))+'/run').join('<br>')+'</div>':'')+
+    '</div>';
+}
 
 function deptsOn(){ return Array.from(document.querySelectorAll('#deptChecks input:checked')).map(c=>c.value); }
 // live benchmark per department: average of its top-5 techs over the last 3 complete months (by job_created);
@@ -691,7 +792,9 @@ $('viewSel').innerHTML=Object.keys(VIEWS).map(k=>'<option value="'+k+'">'+esc(VI
 let savedView=DEFAULT_VIEW; try{ savedView=localStorage.getItem(LS_VIEW)||DEFAULT_VIEW; }catch(e){}
 $('viewSel').value=VIEWS[savedView]?savedView:DEFAULT_VIEW;
 $('viewSel').addEventListener('change', ()=>{ if(RAW_ROWS.length) setView($('viewSel').value, false); });
-['dateField','dateFrom','dateTo','unservedChk'].concat(FILTERS).forEach(id=>$(id).addEventListener('change', applyFilters));
+['dateField','dateFrom','dateTo','unservedChk','areaSel'].concat(FILTERS).forEach(id=>$(id).addEventListener('change', applyFilters));
+$('areaChk').addEventListener('change', ()=>{ $('areaSel').hidden=!$('areaChk').checked; applyFilters(); });
+$('areaClose').addEventListener('click', ()=>{ $('areaPanel').hidden=true; });
 $('modeSel').addEventListener('change', ()=>{ MODE=$('modeSel').value; try{localStorage.setItem('hvac_map_mode',MODE);}catch(e){} applyFilters(); });
 try{ const sm=localStorage.getItem('hvac_map_mode'); if(sm && $('modeSel').querySelector('option[value="'+sm+'"]')){ MODE=sm; $('modeSel').value=sm; } }catch(e){}
 $('resetBtn').addEventListener('click', ()=>{
