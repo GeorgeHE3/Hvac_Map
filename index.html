@@ -492,7 +492,7 @@ function applyFilters(){
   const adls=Array.from(zg.values()).filter(o=>o.n>=ADL_MIN_LEADS).map(o=>o.r/o.n).sort((a,b)=>a-b);
   const q=p=>adls.length?adls[Math.floor(p*(adls.length-1))]:0;
   CUTS={lo:q(1/3), hi:q(2/3)}; if(CUTS.hi<=CUTS.lo) CUTS.hi=CUTS.lo+0.01;
-  cluster.clearLayers(); areaLayer.clearLayers();
+  cluster.clearLayers(); areaLayer.clearLayers(); outlineToken++; outlineLayer.clearLayers();
   const baseOk=d=>{ if(!deptOn.has(d.dept)) return false; if(f.mktFilter!=='all' && d.mkt!==f.mktFilter) return false;
     if(f.assetFilter!=='all' && d.loc!==f.assetFilter) return false; const dv=(field==='job_created')?d.jc:d.ad;
     if(from && (!dv || dv<from)) return false; if(to && (!dv || dv>to)) return false; return true; };
@@ -616,7 +616,7 @@ function renderAreas(rows, baseOk, from, to){
     const T=new Map(); g.rows.forEach(d=>{ if(!d.run||!d.tech) return; const t=T.get(d.tech)||{runs:0,rev:0}; t.runs++; if(d.sold) t.rev+=d.sale; T.set(d.tech,t); });
     const techs=Array.from(T.entries()).sort((a,b)=>b[1].runs-a[1].runs);
     const active=techs.filter(t=>t[1].runs>=MIN_RUNS);
-    AR.push(Object.assign({k:k, lat:g.lat, lng:g.lng, uns:g.uns, unsNoTech:g.unsNoTech, techs:techs, active:active.length, perMo:o.n/months, runsPerTechMo:active.length?o.runs/active.length/months:0}, o));
+    AR.push(Object.assign({k:k, rows:g.rows, lat:g.lat, lng:g.lng, uns:g.uns, unsNoTech:g.unsNoTech, techs:techs, active:active.length, perMo:o.n/months, runsPerTechMo:active.length?o.runs/active.length/months:0}, o));
   });
   AR.sort((a,b)=>b.n-a.n);
   const maxN=AR.length?AR[0].n:1;
@@ -629,6 +629,8 @@ function renderAreas(rows, baseOk, from, to){
                       : L_divArea(size, ml, o.k.split(',')[0], gap);
     const m=L.marker([o.lat,o.lng],{icon:icon, zIndexOffset:o.n});
     m.bindPopup(()=>areaPopup(o, months),{maxWidth:360});
+    m.on('popupopen', ()=>showOutline(o, lvl, false));
+    m.on('popupclose', ()=>{ outlineToken++; outlineLayer.clearLayers(); });
     m.addTo(areaLayer); o.marker=m;
   });
   AREAS=AR;
@@ -637,10 +639,60 @@ function renderAreas(rows, baseOk, from, to){
   $('areaBody').innerHTML=AR.map((o,i)=>'<tr data-i="'+i+'"><td class="tn" title="'+esc(o.k)+'">'+esc(o.k)+'</td><td>'+o.perMo.toFixed(1)+'</td><td>'+o.runs+'</td>'+
     (o.runs?zc(zCR(o),pctf(o.closes/o.runs))+zc(zADL(o),money(o.rev/o.runs)):'<td>–</td><td>–</td>')+'<td>'+kfmt(o.rev)+'</td>'+
     '<td'+(o.uns?' style="color:#d93025;font-weight:600"':'')+'>'+o.uns+'</td><td>'+o.active+'</td></tr>').join('')||'<tr><td colspan="8" style="color:#5f6368">No leads for these filters</td></tr>';
-  $('areaBody').querySelectorAll('tr[data-i]').forEach(tr=>tr.onclick=()=>{ const o=AR[+tr.dataset.i]; map.setView([o.lat,o.lng], Math.max(map.getZoom(), lvl==='county'?9:11)); o.marker.openPopup(); });
+  $('areaBody').querySelectorAll('tr[data-i]').forEach(tr=>tr.onclick=()=>{ const o=AR[+tr.dataset.i]; map.setView([o.lat,o.lng], Math.max(map.getZoom(), lvl==='county'?9:11)); o.marker.openPopup(); setTimeout(()=>showOutline(o, lvl, true), 0); });
   $('areaNote').innerHTML='Leads/mo over the selected dates ('+months.toFixed(1)+' mo) · Unserved = lost to "Don\'t Service Area" / "No Technician Available" · Techs = ≥'+MIN_RUNS+' runs here · <b style="color:#d93025">!</b> = unserved ≥ 20% of demand · small dots = under 1 lead/mo';
   $('areaPanel').hidden=false;
 }
+// ---------- Area outline: real city/county boundary from OpenStreetMap (Nominatim), fetched on click and cached ----------
+const outlineLayer = L.layerGroup().addTo(map);
+const OUTLINE_CACHE = {};
+let outlineQueue = Promise.resolve(), outlineToken = 0;
+function nomURL(params){ return 'https://nominatim.openstreetmap.org/search?'+params+'&format=geojson&polygon_geojson=1&limit=1'; }
+const OUTLINE_PENDING = {};
+function fetchOutline(o, lvl){   // one lookup per area, even if clicked twice
+  const key=lvl+'|'+o.k;
+  if(OUTLINE_CACHE[key]!==undefined) return Promise.resolve(OUTLINE_CACHE[key]);
+  return OUTLINE_PENDING[key] || (OUTLINE_PENDING[key]=fetchOutline1(o, lvl, key).finally(()=>{ delete OUTLINE_PENDING[key]; }));
+}
+async function fetchOutline1(o, lvl, key){
+  try{ const s=localStorage.getItem('outline|'+key); if(s){ OUTLINE_CACHE[key]=JSON.parse(s); return OUTLINE_CACHE[key]; } }catch(e){}
+  const parts=o.k.split(','), name=parts[0].trim(), st=(parts[1]||'').trim();
+  if(/^Unknown/.test(name)) return (OUTLINE_CACHE[key]=null);
+  const tries = lvl==='county'
+    ? ['county='+encodeURIComponent(name)+'&state='+encodeURIComponent(st)+'&country=USA&polygon_threshold=0.002', 'q='+encodeURIComponent(name+', '+st+', USA')+'&polygon_threshold=0.002']
+    : ['city='+encodeURIComponent(name)+'&state='+encodeURIComponent(st)+'&country=USA&polygon_threshold=0.0005', 'q='+encodeURIComponent(name+', '+st+', USA')+'&polygon_threshold=0.0005'];
+  let geo=null;
+  for(const t of tries){
+    // Nominatim allows ~1 request per second: queue requests with a gap
+    const res = await (outlineQueue = outlineQueue.then(()=>new Promise(r=>setTimeout(r,1100))).then(()=>fetch(nomURL(t)).then(r=>r.ok?r.json():null).catch(()=>null)));
+    const f=res&&res.features&&res.features[0];
+    if(f && /Polygon/.test(f.geometry.type)){ geo=f.geometry; break; }
+  }
+  OUTLINE_CACHE[key]=geo;
+  if(geo){ try{ localStorage.setItem('outline|'+key, JSON.stringify(geo)); }catch(e){} }
+  return geo;
+}
+function hullOf(pts){   // fallback: convex hull around the area's lead locations
+  const p=pts.map(d=>[d.lng,d.lat]).sort((a,b)=>a[0]-b[0]||a[1]-b[1]); if(p.length<3) return null;
+  const cr=(o,a,b)=>(a[0]-o[0])*(b[1]-o[1])-(a[1]-o[1])*(b[0]-o[0]); const lo=[],up=[];
+  for(const q of p){ while(lo.length>=2&&cr(lo[lo.length-2],lo[lo.length-1],q)<=0) lo.pop(); lo.push(q); }
+  for(const q of p.slice().reverse()){ while(up.length>=2&&cr(up[up.length-2],up[up.length-1],q)<=0) up.pop(); up.push(q); }
+  const h=lo.slice(0,-1).concat(up.slice(0,-1)); return h.length>=3?{type:'Polygon',coordinates:[h.concat([h[0]])]}:null;
+}
+async function showOutline(o, lvl, fit){
+  const my=++outlineToken; outlineLayer.clearLayers();
+  const col=(markLabel(o)||{c:'#7b1fa2'}).c;
+  const geo=await fetchOutline(o, lvl);
+  if(my!==outlineToken) return;   // another area was clicked meanwhile
+  let g=geo, approx=false;
+  if(!g){ g=hullOf(o.rows||[]); approx=true; }
+  if(!g){ return; }
+  const lay=L.geoJSON(g,{ style:{ color:col, weight:3, opacity:.95, fillColor:col, fillOpacity:.12, dashArray:approx?'6 6':null }, interactive:false }).addTo(outlineLayer);
+  if(!approx) map.attributionControl.addAttribution('Boundaries © OpenStreetMap');
+  const el=document.getElementById('outlineNote'); if(el) el.textContent = approx ? 'Dashed = approximate outline around this area\'s leads (boundary not found)' : 'Outline = official '+(lvl==='county'?'county':'city')+' boundary (OpenStreetMap)';
+  if(fit){ try{ map.fitBounds(lay.getBounds(), {padding:[40,40], maxZoom:13}); }catch(e){} }
+}
+
 function L_divArea(size, ml, name, gap){
   return L.divIcon({ className:'area-icon', iconSize:[size,size], iconAnchor:[size/2,size/2],
     html:'<div style="width:'+size+'px;height:'+size+'px;background:'+ml.c+'"><b>'+esc(ml.t)+'</b><span>'+esc(name.length>14?name.slice(0,13)+'…':name)+'</span>'+(gap?'<i title="Coverage gap: many leads lost to no service / no tech">!</i>':'')+'</div>' });
@@ -657,7 +709,7 @@ function areaPopup(o, months){
     r('Unserved:', (o.uns?'<b style="color:#d93025">'+o.uns+'</b>':'0')+' lost leads'+(o.uns?' ('+o.unsNoTech+' "no technician")':''))+
     r('Techs here:', o.active+' with ≥'+MIN_RUNS+' runs'+(o.active?' · '+o.runsPerTechMo.toFixed(1)+' runs/tech/mo':''))+
     (o.techs.length?'<div class="row" style="color:#5f6368;margin-top:4px">'+o.techs.slice(0,4).map(t=>esc(t[0])+' '+t[1].runs+' runs · '+esc(money(t[1].rev/t[1].runs))+'/run').join('<br>')+'</div>':'')+
-    '</div>';
+    '<div id="outlineNote" style="margin-top:6px;font-size:11px;color:#5f6368">Loading area outline…</div></div>';
 }
 
 function deptsOn(){ return Array.from(document.querySelectorAll('#deptChecks input:checked')).map(c=>c.value); }
